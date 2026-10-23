@@ -20,6 +20,7 @@ object Pusher {
     private const val MAX_TITLE = 26
     private const val MAX_DESC = 21
     private const val RESEND_AFTER_MS = 6 * 60 * 60 * 1000L
+    private const val PRINT_END_DRIFT_S = 120L
 
     private const val PREFS = "fossilfeed"
 
@@ -32,10 +33,25 @@ object Pusher {
 
     /** Home Assistant is optional and may be unreachable: then the key is left out and the watch keeps its last value. */
     private fun printEnd(ctx: Context, nowMs: Long): Long? = try {
-        HomeAssistant.printEnd(ctx, nowMs).also { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("haError").apply() }
+        steadyPrintEnd(ctx, HomeAssistant.printEnd(ctx, nowMs)).also { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("haError").apply() }
     } catch (e: Exception) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("haError", e.message ?: e.javaClass.simpleName).apply()
         null
+    }
+
+    /**
+     * Home Assistant counts whole minutes left, so the print end moves by a minute or two between pushes. Within
+     * [PRINT_END_DRIFT_S] of the one in the last sent payload, that one is kept, so the payload is equal and nothing is sent.
+     */
+    private fun steadyPrintEnd(ctx: Context, end: Long?): Long? {
+        if (end == null || end <= 0L) return end
+        val last = try {
+            JSONObject(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("last", null) ?: return end)
+                .getJSONObject("res").getJSONObject("set").optLong("widgetDistance._.config.printer", 0L)
+        } catch (e: Exception) {
+            return end
+        }
+        return if (last > 0L && kotlin.math.abs(end - last) <= PRINT_END_DRIFT_S) last else end
     }
 
     private fun payloadOf(events: JSONArray, alarmSeconds: Long, printEnd: Long? = null): String {

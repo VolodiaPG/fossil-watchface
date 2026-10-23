@@ -206,7 +206,8 @@ return {
         //self.log("event type: " + event.type)
         //self.log(event)
         if(event.type == 'notification_received' && self.light_up_on_notification){
-            if (event.notification_type != "removed") {
+            // off the wrist nobody sees the light
+            if (event.notification_type != "removed" && !get_common().device_offwrist) {
                 switch (get_common().U('DND')) {
                     case "ALWAYS ON":
                         break;
@@ -222,8 +223,9 @@ return {
             if(event.node_name == self.node_name){
                 self.handle_config_update(response)
             } else {
-                // new data for a widget (e.g. calendar events): force a full display refresh so it shows at once
-                self.full_refresh_needed = true
+                // new data for a widget (e.g. calendar events): no forced full refresh, every other node's config lands here
+                // (weather, Fossil Feed). In 'watch' state the widgets get this event and a changed one redraws partially;
+                // the hourly full refresh clears the ghosting.
                 if (state_machine.get_current_state() != 'watch') {
                     // widgets only get events in 'watch' state; deliver config pushed while the face is hidden
                     self.update_complications(event)
@@ -241,7 +243,7 @@ return {
     },
     handle_physical_event: function(event, response) {
         if (event.type == this.move_hands_event) {
-            this.update_complications({
+            var changed = this.update_complications({
                 type: 'display_data_updated',
                 reason: 'flick_away',
             });
@@ -257,7 +259,10 @@ return {
                 m: this.wrist_flick_move_minute,
                 is_relative: this.wrist_flick_hands_relative,
             };
-            this.draw_watch(response);
+            if (changed) {
+                // the display is redrawn only when a widget shows something new
+                this.draw_watch(response);
+            }
         }
         if (event.type == this.toggle_widgets_event) {
             this.toggle_widgets();
