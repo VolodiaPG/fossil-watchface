@@ -8,9 +8,10 @@ import java.io.IOException
 import java.time.Instant
 import kotlin.math.roundToInt
 
-/** Reads the measured temperature at the nearest Météo-France station (portail-api.meteofrance.fr, API DPObs v2, needs a key). */
+/** Reads the measured temperature and rain at the nearest Météo-France station (portail-api.meteofrance.fr, API DPObs v2, needs a key). */
 object MeteoFrance {
-    class Reading(val temp: Int, val station: String)
+    /** raining is null when the station has no rain gauge. */
+    class Reading(val temp: Int, val raining: Boolean?, val station: String)
 
     private class Station(val id: String, val name: String, val metres: Float)
 
@@ -31,7 +32,7 @@ object MeteoFrance {
     }
 
     /** Null when no key is set: the feature is off. Throws when the key is refused or no near station has a recent temperature. */
-    fun temperature(ctx: Context, latitude: Double, longitude: Double, nowMs: Long): Reading? {
+    fun read(ctx: Context, latitude: Double, longitude: Double, nowMs: Long): Reading? {
         val key = key(ctx)
         if (key.isEmpty()) return null
         if (key.split('.').size != 3) throw IOException("the key is incomplete, copy it again")
@@ -40,8 +41,7 @@ object MeteoFrance {
         var error: IOException? = null
         for (station in near) {
             try {
-                val temp = observed(station, key, nowMs) ?: continue
-                return Reading(temp, station.name)
+                return observed(station, key, nowMs) ?: continue
             } catch (e: IOException) {
                 error = e
             }
@@ -49,12 +49,13 @@ object MeteoFrance {
         throw error ?: IOException("no recent temperature at the nearest stations")
     }
 
-    /** The latest 6-minute observation in °C; null when the station sent no temperature within the last hour. */
-    private fun observed(station: Station, key: String, nowMs: Long): Int? {
+    /** The latest 6-minute observation; null when the station sent no temperature within the last hour. */
+    private fun observed(station: Station, key: String, nowMs: Long): Reading? {
         val body = Http.get("$BASE/station/infrahoraire-6m?id_station=${station.id}&format=json", "Météo-France", mapOf("apikey" to key))
         val latest = JSONArray(body).optJSONObject(0) ?: return null
         if (latest.isNull("t") || nowMs / 1000 - Instant.parse(latest.getString("validity_time")).epochSecond > MAX_AGE_S) return null
-        return (latest.getDouble("t") - KELVIN).roundToInt()
+        val raining = if (latest.isNull("rr_per")) null else latest.getDouble("rr_per") > 0
+        return Reading((latest.getDouble("t") - KELVIN).roundToInt(), raining, station.name)
     }
 
     private fun nearest(csv: String, latitude: Double, longitude: Double): List<Station> {

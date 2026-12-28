@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
 
 /**
  * Reads the current weather at the phone's location: the sky from Open-Meteo (Météo-France models, no account needed), the
- * temperature from the nearest Météo-France station when a key is set, because stations do not report the sky.
+ * temperature and whether it rains from the nearest Météo-France station when a key is set. Stations do not report the sky.
  */
 object Weather {
     private class Place(val latitude: Double, val longitude: Double)
@@ -24,6 +24,10 @@ object Weather {
     private const val PREFS = "weather"
     private const val LOCATION_TIMEOUT_S = 20L
     private const val LOCATION_FRESH_MS = 30 * 60 * 1000L
+    private const val CLOUDY = 2
+    private const val RAIN = 5
+    private const val SNOW = 6
+    private const val STORM = 8
     private const val VALID_BLOCK_S = 3 * 60 * 60L
 
     fun hasLocationPermission(ctx: Context): Boolean = granted(ctx, Manifest.permission.ACCESS_COARSE_LOCATION)
@@ -50,25 +54,27 @@ object Weather {
                     "&current=temperature_2m,weather_code,is_day&models=meteofrance_seamless", "Open-Meteo"
             )
         ).getJSONObject("current")
+        val station = station(ctx, place, nowMs)
+        val sky = icon(current.getInt("weather_code"), current.getInt("is_day") == 1)
         return JSONObject()
-            .put("temp", temperature(ctx, place, current.getDouble("temperature_2m"), nowMs))
-            .put("cond", icon(current.getInt("weather_code"), current.getInt("is_day") == 1))
+            .put("temp", station?.temp ?: current.getDouble("temperature_2m").roundToInt())
+            .put("cond", measured(sky, station?.raining))
             // valid for 3 to 6 hours, in steps, so that unchanged weather does not look new every push
             .put("until", (nowMs / 1000 / VALID_BLOCK_S + 2) * VALID_BLOCK_S)
     }
 
-    /** The nearest station's temperature when a Météo-France key is set, else (or when that fails) the model's. */
-    private fun temperature(ctx: Context, place: Place, model: Double, nowMs: Long): Int {
+    /** The nearest station's values; null without a Météo-France key or when that fails: then only the model is used. */
+    private fun station(ctx: Context, place: Place, nowMs: Long): MeteoFrance.Reading? {
         var source = "Open-Meteo"
-        val station = try {
-            MeteoFrance.temperature(ctx, place.latitude, place.longitude, nowMs)
+        val reading = try {
+            MeteoFrance.read(ctx, place.latitude, place.longitude, nowMs)
         } catch (e: Exception) {
             source += " (station: ${e.message ?: e.javaClass.simpleName})"
             null
         }
-        if (station != null) source = "station ${station.station}"
+        if (reading != null) source = "station ${reading.station}"
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("source", source).apply()
-        return station?.temp ?: model.roundToInt()
+        return reading
     }
 
     /** Where the last temperature came from, and why not from a station when that failed. */
@@ -104,13 +110,23 @@ object Weather {
         return current ?: known
     }
 
+    /** The model often shows rain where none falls, or none where it rains: the station's gauge decides when there is one. */
+    internal fun measured(icon: Int, raining: Boolean?): Int {
+        val wet = icon == RAIN || icon == SNOW || icon == STORM
+        return when {
+            raining == true && !wet -> RAIN
+            raining == false && wet -> CLOUDY
+            else -> icon
+        }
+    }
+
     /** The watch's icon number (the conditions list in widget_weather.js) for a WMO weather code. */
     internal fun icon(code: Int, day: Boolean): Int = when (code) {
         0, 1 -> if (day) 0 else 1
         2 -> if (day) 3 else 4
-        in 51..67, in 80..82 -> 5      // drizzle, rain, showers
-        in 71..77, 85, 86 -> 6         // snow
-        in 95..99 -> 8                 // thunderstorm
-        else -> 2                      // overcast, fog
+        in 51..67, in 80..82 -> RAIN   // drizzle, rain, showers
+        in 71..77, 85, 86 -> SNOW      // snow
+        in 95..99 -> STORM             // thunderstorm
+        else -> CLOUDY                 // overcast, fog
     }
 }
