@@ -8,7 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.provider.CalendarContract
 
-/** Runs the push every 15 minutes, and shortly after the calendar changes. */
+/** Runs the push every 30 minutes, and shortly after the calendar changes. */
 class PushJobService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
@@ -28,15 +28,17 @@ class PushJobService : JobService() {
     companion object {
         private const val PERIODIC_ID = 1
         private const val CALENDAR_CHANGE_ID = 2
+        private const val PERIOD_MS = 30 * 60 * 1000L
 
         fun schedule(ctx: Context) {
             val scheduler = ctx.getSystemService(JobScheduler::class.java)
             val component = ComponentName(ctx, PushJobService::class.java)
 
-            if (scheduler.getPendingJob(PERIODIC_ID) == null) {
+            // the job survives app updates: one left with another period is replaced
+            if (scheduler.getPendingJob(PERIODIC_ID)?.intervalMillis != PERIOD_MS) {
                 scheduler.schedule(
                     JobInfo.Builder(PERIODIC_ID, component)
-                        .setPeriodic(15 * 60 * 1000L)
+                        .setPeriodic(PERIOD_MS)
                         .setPersisted(true)
                         .build()
                 )

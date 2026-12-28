@@ -8,7 +8,7 @@ import android.provider.CalendarContract
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Reads the next calendar events and the next alarm, and hands them to Gadgetbridge for the watchface. */
+/** Reads the next calendar events, the next alarm and the weather, and hands them to Gadgetbridge for the watchface. */
 object Pusher {
     private const val GADGETBRIDGE = "nodomain.freeyourgadget.gadgetbridge"
     private const val ACTION_PUSH_CONFIG = "$GADGETBRIDGE.Q_PUSH_CONFIG"
@@ -22,6 +22,9 @@ object Pusher {
     private const val RESEND_AFTER_MS = 6 * 60 * 60 * 1000L
     private const val PRINT_END_DRIFT_S = 120L
 
+    private const val PRINTER_KEY = "widgetDistance._.config.printer"
+    private const val WEATHER_KEY = "widgetWeather._.config.weather"
+
     private const val PREFS = "fossilfeed"
 
     fun hasCalendarPermission(ctx: Context): Boolean =
@@ -29,7 +32,7 @@ object Pusher {
 
     /** The JSON the watchface expects; times are Unix seconds, alarm is 0 when none is set. */
     fun payload(ctx: Context, nowMs: Long = System.currentTimeMillis()): String =
-        payloadOf(events(ctx, nowMs), nextAlarmSeconds(ctx), printEnd(ctx, nowMs))
+        payloadOf(events(ctx, nowMs), nextAlarmSeconds(ctx), printEnd(ctx, nowMs), weather(ctx, nowMs))
 
     /** Home Assistant is optional and may be unreachable: then the key is left out and the watch keeps its last value. */
     private fun printEnd(ctx: Context, nowMs: Long): Long? = try {
@@ -39,26 +42,38 @@ object Pusher {
         null
     }
 
+    /** When the weather cannot be read, the last sent one is repeated while it is valid, so a short outage changes nothing. */
+    private fun weather(ctx: Context, nowMs: Long): JSONObject? = try {
+        Weather.read(ctx, nowMs).also { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("weatherError").apply() }
+    } catch (e: Exception) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("weatherError", e.message ?: e.javaClass.simpleName).apply()
+        lastSent(ctx)?.optJSONObject(WEATHER_KEY)?.takeIf { it.optLong("until") * 1000 > nowMs }
+    }
+
+    /** The values in the last sent payload; null before the first one. */
+    private fun lastSent(ctx: Context): JSONObject? = try {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("last", null)
+            ?.let { JSONObject(it).getJSONObject("res").getJSONObject("set") }
+    } catch (e: Exception) {
+        null
+    }
+
     /**
      * Home Assistant counts whole minutes left, so the print end moves by a minute or two between pushes. Within
      * [PRINT_END_DRIFT_S] of the one in the last sent payload, that one is kept, so the payload is equal and nothing is sent.
      */
     private fun steadyPrintEnd(ctx: Context, end: Long?): Long? {
         if (end == null || end <= 0L) return end
-        val last = try {
-            JSONObject(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("last", null) ?: return end)
-                .getJSONObject("res").getJSONObject("set").optLong("widgetDistance._.config.printer", 0L)
-        } catch (e: Exception) {
-            return end
-        }
+        val last = lastSent(ctx)?.optLong(PRINTER_KEY, 0L) ?: 0L
         return if (last > 0L && kotlin.math.abs(end - last) <= PRINT_END_DRIFT_S) last else end
     }
 
-    private fun payloadOf(events: JSONArray, alarmSeconds: Long, printEnd: Long? = null): String {
+    private fun payloadOf(events: JSONArray, alarmSeconds: Long, printEnd: Long? = null, weather: JSONObject? = null): String {
         val set = JSONObject()
             .put("widgetEvent._.config.events", events)
             .put("widgetEvent._.config.alarm", alarmSeconds)
-        if (printEnd != null) set.put("widgetDistance._.config.printer", printEnd)
+        if (printEnd != null) set.put(PRINTER_KEY, printEnd)
+        if (weather != null) set.put(WEATHER_KEY, weather)
         return JSONObject().put("res", JSONObject().put("set", set)).toString()
     }
 
@@ -88,13 +103,17 @@ object Pusher {
             "Sent ${json.length} bytes"
         }
         val haError = prefs.getString("haError", null)?.let { " (Home Assistant: $it)" }.orEmpty()
-        val line = "${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(now)}: $status$haError"
+        val weatherError = prefs.getString("weatherError", null)?.let { " (Weather: $it)" }.orEmpty()
+        val line = "${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(now)}: $status$haError$weatherError"
         prefs.edit().putString("status", line).apply()
         return line
     }
 
     fun lastStatus(ctx: Context): String =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("status", "Not sent yet") ?: "Not sent yet"
+
+    /** The last temperature sent to the watch, for the screen; null when the last payload had no weather. */
+    fun lastTemperature(ctx: Context): Int? = lastSent(ctx)?.optJSONObject(WEATHER_KEY)?.optInt("temp")
 
     fun gadgetbridgeInstalled(ctx: Context): Boolean = try {
         ctx.packageManager.getPackageInfo(GADGETBRIDGE, 0)
