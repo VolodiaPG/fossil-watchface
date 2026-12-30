@@ -34,11 +34,14 @@ class PushJobService : JobService() {
             val scheduler = ctx.getSystemService(JobScheduler::class.java)
             val component = ComponentName(ctx, PushJobService::class.java)
 
-            // the job survives app updates: one left with another period is replaced
-            if (scheduler.getPendingJob(PERIODIC_ID)?.intervalMillis != PERIOD_MS) {
+            // the job survives app updates: one left with another period or without the network is replaced
+            val pending = scheduler.getPendingJob(PERIODIC_ID)
+            if (pending?.intervalMillis != PERIOD_MS || pending.networkType != JobInfo.NETWORK_TYPE_ANY) {
                 scheduler.schedule(
                     JobInfo.Builder(PERIODIC_ID, component)
                         .setPeriodic(PERIOD_MS)
+                        // without this, Android may block the network while the phone is idle, and the weather stays old
+                        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                         .setPersisted(true)
                         .build()
                 )

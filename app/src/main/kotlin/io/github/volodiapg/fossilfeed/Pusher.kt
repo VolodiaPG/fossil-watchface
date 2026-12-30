@@ -19,7 +19,9 @@ object Pusher {
     private const val MAX_LOCATION = 20
     private const val MAX_TITLE = 26
     private const val MAX_DESC = 21
-    private const val RESEND_AFTER_MS = 6 * 60 * 60 * 1000L
+
+    // Gadgetbridge drops a push while the watch is disconnected and does not report it: an unchanged one is sent again hourly
+    private const val RESEND_AFTER_MS = 60 * 60 * 1000L
     private const val PRINT_END_DRIFT_S = 120L
 
     private const val PRINTER_KEY = "widgetDistance._.config.printer"

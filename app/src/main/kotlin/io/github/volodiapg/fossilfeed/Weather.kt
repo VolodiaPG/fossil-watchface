@@ -9,25 +9,26 @@ import android.os.Build
 import android.os.CancellationSignal
 import org.json.JSONObject
 import java.io.IOException
+import java.text.Normalizer
+import java.time.Instant
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
-/**
- * Reads the current weather at the phone's location: the sky from Open-Meteo (Météo-France models, no account needed), the
- * temperature and whether it rains from the nearest Météo-France station when a key is set. Stations do not report the sky.
- */
+/** Reads the current weather observed at the phone's location from Météo-France, which updates it every few minutes. */
 object Weather {
     private class Place(val latitude: Double, val longitude: Double)
 
     private const val PREFS = "weather"
     private const val LOCATION_TIMEOUT_S = 20L
     private const val LOCATION_FRESH_MS = 30 * 60 * 1000L
-    private const val CLOUDY = 2
-    private const val RAIN = 5
-    private const val SNOW = 6
-    private const val STORM = 8
+    private const val MAX_AGE_S = 60 * 60L
+
+    // The service behind Météo-France's own app. The token is the same for everyone: Home Assistant's Météo-France
+    // integration uses it too (github.com/hacf-fr/meteofrance-api). It is not a private key.
+    private const val OBSERVATION_URL = "https://webservice.meteofrance.com/v2/observation"
+    private const val PUBLIC_TOKEN = "__Wj7dVSTjV9YGu1guveLyDq0g7S7TfTjaHBTPTpO0kj8__"
     private const val VALID_BLOCK_S = 3 * 60 * 60L
 
     fun hasLocationPermission(ctx: Context): Boolean = granted(ctx, Manifest.permission.ACCESS_COARSE_LOCATION)
@@ -43,42 +44,25 @@ object Weather {
     /**
      * What the watch's weather widget expects: temp in °C, cond (its icon number) and until, the Unix seconds after which
      * the watch stops showing it. Null when the location is not allowed: the feature is off. Throws when the location is
-     * unknown or Open-Meteo cannot be reached or answers an error.
+     * unknown, or when Météo-France cannot be reached or has no recent observation there.
      */
     fun read(ctx: Context, nowMs: Long): JSONObject? {
         if (!hasLocationPermission(ctx)) return null
         val place = place(ctx, nowMs) ?: throw IOException("location unknown, open the app with location turned on")
-        val current = JSONObject(
-            Http.get(
-                "https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}" +
-                    "&current=temperature_2m,weather_code,is_day&models=meteofrance_seamless", "Open-Meteo"
-            )
-        ).getJSONObject("current")
-        val station = station(ctx, place, nowMs)
-        val sky = icon(current.getInt("weather_code"), current.getInt("is_day") == 1)
+        val body = Http.get(
+            "$OBSERVATION_URL?lat=${place.latitude}&lon=${place.longitude}&lang=fr&token=$PUBLIC_TOKEN", "Météo-France"
+        )
+        val observed = JSONObject(body).optJSONObject("properties")?.optJSONObject("gridded")
+            ?: throw IOException("Météo-France has no observation here")
+        if (nowMs / 1000 - Instant.parse(observed.getString("time")).epochSecond > MAX_AGE_S) {
+            throw IOException("Météo-France has no recent observation here")
+        }
         return JSONObject()
-            .put("temp", station?.temp ?: current.getDouble("temperature_2m").roundToInt())
-            .put("cond", measured(sky, station?.raining))
+            .put("temp", observed.getDouble("T").roundToInt())
+            .put("cond", icon(observed.getString("weather_description"), night = observed.getString("weather_icon").endsWith("n")))
             // valid for 3 to 6 hours, in steps, so that unchanged weather does not look new every push
             .put("until", (nowMs / 1000 / VALID_BLOCK_S + 2) * VALID_BLOCK_S)
     }
-
-    /** The nearest station's values; null without a Météo-France key or when that fails: then only the model is used. */
-    private fun station(ctx: Context, place: Place, nowMs: Long): MeteoFrance.Reading? {
-        var source = "Open-Meteo"
-        val reading = try {
-            MeteoFrance.read(ctx, place.latitude, place.longitude, nowMs)
-        } catch (e: Exception) {
-            source += " (station: ${e.message ?: e.javaClass.simpleName})"
-            null
-        }
-        if (reading != null) source = "station ${reading.station}"
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("source", source).apply()
-        return reading
-    }
-
-    /** Where the last temperature came from, and why not from a station when that failed. */
-    fun source(ctx: Context): String = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("source", "").orEmpty()
 
     /** Where the phone is, rounded to about 1 km; the last one is kept for when the phone cannot be located. */
     private fun place(ctx: Context, nowMs: Long): Place? {
@@ -110,23 +94,17 @@ object Weather {
         return current ?: known
     }
 
-    /** The model often shows rain where none falls, or none where it rains: the station's gauge decides when there is one. */
-    internal fun measured(icon: Int, raining: Boolean?): Int {
-        val wet = icon == RAIN || icon == SNOW || icon == STORM
+    /** The watch's icon number (the conditions list in widget_weather.js) for Météo-France's description of the weather. */
+    internal fun icon(description: String, night: Boolean): Int {
+        val text = Normalizer.normalize(description.lowercase(Locale.ROOT), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+        fun has(vararg words: String) = words.any { it in text }
         return when {
-            raining == true && !wet -> RAIN
-            raining == false && wet -> CLOUDY
-            else -> icon
+            has("orage", "grele") -> 8                // thunderstorm, hail
+            has("neige", "flocon") -> 6               // snow, also mixed with rain
+            has("pluie", "averse", "bruine") -> 5     // rain, showers, drizzle
+            has("voile", "eclaircie") -> if (night) 4 else 3
+            has("ensoleille", "claire") -> if (night) 1 else 0
+            else -> 2                                 // overcast, fog
         }
-    }
-
-    /** The watch's icon number (the conditions list in widget_weather.js) for a WMO weather code. */
-    internal fun icon(code: Int, day: Boolean): Int = when (code) {
-        0, 1 -> if (day) 0 else 1
-        2 -> if (day) 3 else 4
-        in 51..67, in 80..82 -> RAIN   // drizzle, rain, showers
-        in 71..77, 85, 86 -> SNOW      // snow
-        in 95..99 -> STORM             // thunderstorm
-        else -> CLOUDY                 // overcast, fog
     }
 }

@@ -53,27 +53,6 @@ class MainActivity : Activity() {
                 }.start()
             }
         }
-        val stationKey = EditText(this).apply {
-            hint = "M\u00E9t\u00E9o-France API key, optional"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(MeteoFrance.key(this@MainActivity))
-        }
-        val saveKey = Button(this).apply {
-            text = "Save weather key and test"
-            setOnClickListener {
-                MeteoFrance.saveKey(this@MainActivity, stationKey.text.toString())
-                Thread {
-                    val line = try {
-                        Weather.read(this@MainActivity, System.currentTimeMillis())
-                            ?.let { "Weather: ${it.getInt("temp")} \u00B0C, ${Weather.source(this@MainActivity)}" }
-                            ?: "Weather: location access needed"
-                    } catch (e: Exception) {
-                        "Weather: ${e.message ?: e.javaClass.simpleName}"
-                    }
-                    runOnUiThread { status.text = line }
-                }.start()
-            }
-        }
         val url = field("Home Assistant address (http://homeassistant.local:8123)", "url", InputType.TYPE_TEXT_VARIATION_URI)
         val token = field("Long-lived access token", "token", InputType.TYPE_TEXT_VARIATION_PASSWORD)
         val entity = field("Entity (sensor.printer_time_remaining)", "entity")
@@ -117,9 +96,6 @@ class MainActivity : Activity() {
                 addView(location)
                 addView(push)
                 addView(test)
-                addView(TextView(this@MainActivity).apply { text = "\nTemperature from the nearest M\u00E9t\u00E9o-France station"; textSize = 16f })
-                addView(stationKey)
-                addView(saveKey)
                 addView(TextView(this@MainActivity).apply { text = "\n3D print time left (replaces the distance while printing)"; textSize = 16f })
                 listOf(url, token, entity, route, path, unit, statusEntity, statusValues, save).forEach { addView(it) }
                 addView(TextView(this@MainActivity).apply {
@@ -127,7 +103,7 @@ class MainActivity : Activity() {
                     textSize = 13f
                 })
                 addView(TextView(this@MainActivity).apply {
-                    text = "\nWeather data by Open-Meteo.com (M\u00E9t\u00E9o-France models). It receives the phone's location, rounded to about 1 km."
+                    text = "\nWeather data by M\u00E9t\u00E9o-France. It receives the phone's location, rounded to about 1 km."
                     textSize = 13f
                 })
             })
@@ -161,7 +137,7 @@ class MainActivity : Activity() {
                     else -> "missing, no weather"
                 }
             )
-            Pusher.lastTemperature(this@MainActivity)?.let { appendLine("Weather: $it \u00B0C, ${Weather.source(this@MainActivity)}") }
+            Pusher.lastTemperature(this@MainActivity)?.let { appendLine("Weather: $it \u00B0C") }
             appendLine("Gadgetbridge: " + if (Pusher.gadgetbridgeInstalled(this@MainActivity)) "found" else "not found")
             append(Pusher.lastStatus(this@MainActivity))
         }
