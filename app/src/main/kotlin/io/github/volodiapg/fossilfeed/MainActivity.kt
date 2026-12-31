@@ -13,7 +13,7 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 
-/** One screen: grant the calendar and location permissions, set up Home Assistant, push now, see the last result. */
+/** One screen: grant the calendar and location permissions, choose the push interval, set up Home Assistant, push now, see the last result. */
 class MainActivity : Activity() {
     private lateinit var status: TextView
 
@@ -42,6 +42,24 @@ class MainActivity : Activity() {
                     Pusher.push(this@MainActivity, force = true)
                     runOnUiThread { refresh() }
                 }.start()
+            }
+        }
+        val interval = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(PushJobService.intervalMinutes(this@MainActivity).toString())
+        }
+        val saveInterval = Button(this).apply {
+            text = "Save time between pushes"
+            setOnClickListener {
+                val range = PushJobService.INTERVAL_RANGE_MINUTES
+                val minutes = interval.text.toString().toIntOrNull()
+                if (minutes == null || minutes !in range) {
+                    interval.error = "Enter a number of minutes from ${range.first} to ${range.last}"
+                } else {
+                    interval.error = null
+                    PushJobService.setIntervalMinutes(this@MainActivity, minutes)
+                    status.text = "Automatic push every $minutes minutes"
+                }
             }
         }
         val test = Button(this).apply {
@@ -95,6 +113,9 @@ class MainActivity : Activity() {
                 addView(grant)
                 addView(location)
                 addView(push)
+                addView(TextView(this@MainActivity).apply { text = "Minutes between automatic pushes"; textSize = 16f })
+                addView(interval)
+                addView(saveInterval)
                 addView(test)
                 addView(TextView(this@MainActivity).apply { text = "\n3D print time left (replaces the distance while printing)"; textSize = 16f })
                 listOf(url, token, entity, route, path, unit, statusEntity, statusValues, save).forEach { addView(it) }

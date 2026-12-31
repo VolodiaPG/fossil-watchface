@@ -8,7 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.provider.CalendarContract
 
-/** Runs the push every 30 minutes, and shortly after the calendar changes. */
+/** Runs the push at the interval set in the app (30 minutes by default), and shortly after the calendar changes. */
 class PushJobService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
@@ -28,18 +28,33 @@ class PushJobService : JobService() {
     companion object {
         private const val PERIODIC_ID = 1
         private const val CALENDAR_CHANGE_ID = 2
-        private const val PERIOD_MS = 30 * 60 * 1000L
+        private const val PREFS = "schedule"
+        private const val INTERVAL_KEY = "intervalMinutes"
+        private const val DEFAULT_INTERVAL_MINUTES = 30
+
+        /** The accepted intervals, in minutes. Android does not run a periodic job more often than every 15 minutes. */
+        val INTERVAL_RANGE_MINUTES = 15..24 * 60
+
+        fun intervalMinutes(ctx: Context): Int =
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(INTERVAL_KEY, DEFAULT_INTERVAL_MINUTES)
+
+        /** Saves the interval and replaces the scheduled push if it has another one. */
+        fun setIntervalMinutes(ctx: Context, minutes: Int) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(INTERVAL_KEY, minutes).apply()
+            schedule(ctx)
+        }
 
         fun schedule(ctx: Context) {
             val scheduler = ctx.getSystemService(JobScheduler::class.java)
             val component = ComponentName(ctx, PushJobService::class.java)
 
+            val periodMs = intervalMinutes(ctx) * 60 * 1000L
             // the job survives app updates: one left with another period or without the network is replaced
             val pending = scheduler.getPendingJob(PERIODIC_ID)
-            if (pending?.intervalMillis != PERIOD_MS || pending.networkType != JobInfo.NETWORK_TYPE_ANY) {
+            if (pending?.intervalMillis != periodMs || pending.networkType != JobInfo.NETWORK_TYPE_ANY) {
                 scheduler.schedule(
                     JobInfo.Builder(PERIODIC_ID, component)
-                        .setPeriodic(PERIOD_MS)
+                        .setPeriodic(periodMs)
                         // without this, Android may block the network while the phone is idle, and the weather stays old
                         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                         .setPersisted(true)
